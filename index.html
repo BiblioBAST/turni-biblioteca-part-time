@@ -65,6 +65,15 @@ a { color: var(--stamp); }
 .link:hover { text-decoration-color: #fff; }
 .link:focus-visible { outline-color: var(--flag); }
 
+/* ── Selettore lingua (riquadro colorato con globo) ── */
+.lang-btn { display: inline-flex; align-items: center; gap: 7px; background: var(--flag); color: var(--ink); border: 2px solid var(--flag); border-radius: 6px; font: inherit; font-size: 14px; font-weight: 600; line-height: 1.2; padding: 5px 11px; cursor: pointer; text-decoration: none; transition: background .15s, border-color .15s; }
+.lang-btn:hover { background: #fff; border-color: #fff; }
+.lang-btn:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+.lang-btn svg { width: 18px; height: 18px; flex: none; display: block; }
+.login .lang-btn { background: var(--stamp); border-color: var(--stamp); color: #fff; }
+.login .lang-btn:hover { background: #1a339b; border-color: #1a339b; }
+.login .lang-btn:focus-visible { outline-color: var(--stamp); }
+
 .tabs { background: var(--card); border-bottom: 1px solid var(--line); }
 .tabs-in { max-width: 1120px; margin: 0 auto; padding: 0 24px; display: flex; gap: 4px; overflow-x: auto; }
 .tab { background: none; border: 0; border-bottom: 3px solid transparent; font: inherit; font-weight: 500; color: var(--ink2); padding: 12px 14px 9px; cursor: pointer; white-space: nowrap; }
@@ -464,9 +473,12 @@ dialog.wide { max-width: min(760px, calc(100vw - 24px)); }
     if (me.mustChange && !document.querySelector('.tabs')) { showForcedChange(); return; }
     buildShell(); sigPrev = ''; switchTab(tab);
   }
+  const GLOBE_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9.5"/><path d="M2.5 12h19"/><path d="M12 2.5c2.6 2.6 4 5.9 4 9.5s-1.4 6.9-4 9.5c-2.6-2.6-4-5.9-4-9.5s1.4-6.9 4-9.5z"/></svg>';
   function langBtn() {
     const to = LANG === 'it' ? 'en' : 'it';
-    return h('button', { class: 'link', type: 'button', lang: to, title: to === 'en' ? 'Switch to English' : 'Passa all\'italiano', onclick: () => setLang(to) }, to === 'en' ? 'English' : 'Italiano');
+    const icon = h('span', { 'aria-hidden': 'true', style: 'display:inline-flex' });
+    icon.innerHTML = GLOBE_SVG;
+    return h('button', { class: 'lang-btn', type: 'button', lang: to, title: to === 'en' ? 'Switch to English' : 'Passa all\'italiano', onclick: () => setLang(to) }, icon, h('span', null, to === 'en' ? 'English' : 'Italiano'));
   }
   const langRow = () => h('p', { style: 'text-align:right;margin:14px 0 0' }, langBtn());
   applyLang();
