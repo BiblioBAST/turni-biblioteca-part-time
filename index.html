@@ -66,13 +66,13 @@ a { color: var(--stamp); }
 .link:focus-visible { outline-color: var(--flag); }
 
 /* ── Selettore lingua (riquadro colorato con globo) ── */
-.lang-btn { display: inline-flex; align-items: center; gap: 7px; background: var(--flag); color: var(--ink); border: 2px solid var(--flag); border-radius: 6px; font: inherit; font-size: 14px; font-weight: 600; line-height: 1.2; padding: 5px 11px; cursor: pointer; text-decoration: none; transition: background .15s, border-color .15s; }
-.lang-btn:hover { background: #fff; border-color: #fff; }
+/* Un solo colore per entrambe le posizioni (barra in alto e pagina di accesso): cambia qui. */
+:root { --lang-bg: #101b33; --lang-bg-hover: #26375f; --lang-fg: #ffffff; }
+.lang-btn { display: inline-flex; align-items: center; gap: 7px; background: var(--lang-bg); color: var(--lang-fg); border: 2px solid var(--lang-bg); border-radius: 6px; font: inherit; font-size: 14px; font-weight: 600; line-height: 1.2; padding: 5px 11px; cursor: pointer; text-decoration: none; transition: background .15s, border-color .15s; }
+.lang-btn:hover { background: var(--lang-bg-hover); border-color: var(--lang-bg-hover); }
 .lang-btn:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+.login .lang-btn:focus-visible { outline-color: var(--lang-bg); }
 .lang-btn svg { width: 18px; height: 18px; flex: none; display: block; }
-.login .lang-btn { background: var(--stamp); border-color: var(--stamp); color: #fff; }
-.login .lang-btn:hover { background: #1a339b; border-color: #1a339b; }
-.login .lang-btn:focus-visible { outline-color: var(--stamp); }
 
 .tabs { background: var(--card); border-bottom: 1px solid var(--line); }
 .tabs-in { max-width: 1120px; margin: 0 auto; padding: 0 24px; display: flex; gap: 4px; overflow-x: auto; }
@@ -900,9 +900,9 @@ dialog.wide { max-width: min(760px, calc(100vw - 24px)); }
         h('div', { class: 'brand' }, 'Turni in biblioteca'),
         h('div', { class: 'who' },
           h('span', { class: 'name' }, me.name),
-          langBtn(),
           h('button', { class: 'link', onclick: changePasswordDialog }, 'Cambia password'),
-          h('button', { class: 'link', onclick: logout }, 'Esci')))),
+          h('button', { class: 'link', onclick: logout }, 'Esci'),
+          langBtn()))),
       tabs,
       h('main', { class: 'wrap', id: 'main' }),
     ].filter(Boolean));
