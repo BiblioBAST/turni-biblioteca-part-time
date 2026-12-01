@@ -111,6 +111,9 @@ a { color: var(--stamp); }
 .queue .foot { margin-top: 8px; }
 
 /* ── Griglia turni ── */
+.weeks { display: grid; gap: 32px; }
+.weeks-head { display: flex; gap: 8px; margin-bottom: -16px; }
+.weekblock .legend { margin-bottom: 0; }
 .grid-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; }
 .weeknav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--ink2); margin: 10px 0 0; }
@@ -270,7 +273,8 @@ dialog.wide { max-width: min(760px, calc(100vw - 24px)); }
   const dlg = document.getElementById('dlg');
   const toastBox = document.getElementById('toast');
 
-  let S = null;            // ultimo stato dal server
+  let S = null;            // ultimo stato dal server (1ª settimana del ciclo, o la settimana scelta con «Precedente»)
+  let S2 = null;           // stato della 2ª settimana del ciclo (mostrata insieme alla 1ª)
   let me = null;           // utente collegato
   let tab = 'turni';
   let viewWeek = null;     // null = prima settimana del ciclo in prenotazione
@@ -575,13 +579,24 @@ dialog.wide { max-width: min(760px, calc(100vw - 24px)); }
   }
   async function refresh0() {
     try {
-      applyState(await api('GET', '/api/state' + (viewWeek ? `?week=${viewWeek}` : '')));
+      if (viewWeek) { applyState(await api('GET', '/api/state?week=' + viewWeek)); return; }
+      const w2 = S && S.cycle ? S.cycle.week2 : null;
+      if (w2) {
+        // le due settimane si caricano insieme e si disegnano insieme
+        const [a, b] = await Promise.all([api('GET', '/api/state'), api('GET', '/api/state?week=' + w2)]);
+        applyState(a, b);
+      } else {
+        const a = await api('GET', '/api/state');
+        let b = null;
+        try { b = await api('GET', '/api/state?week=' + a.cycle.week2); } catch (ex) { /* gestito da api() */ }
+        applyState(a, b);
+      }
     } catch (ex) { /* gestito da api() */ }
   }
 
   function startApp() {
     stopLive();
-    S = null; sigPrev = ''; tab = 'turni'; viewWeek = null;
+    S = null; S2 = null; sigPrev = ''; tab = 'turni'; viewWeek = null;
     Alerts.init();
     buildShell();
     connect();
@@ -590,14 +605,33 @@ dialog.wide { max-width: min(760px, calc(100vw - 24px)); }
     tickTimer = setInterval(tick, 250);
   }
 
-  function applyState(next) {
-    if (viewWeek ? next.week !== viewWeek : next.week !== next.cycle.week1) return; // risposta di un'altra settimana
+  // Accetta lo stato di una settimana (e, se c'è, quello della 2ª settimana del ciclo).
+  // Uno stato che non appartiene alla vista attuale viene scartato.
+  function applyState(next, other) {
+    if (!next || !next.cycle) return;
+    let second = false;
+    if (viewWeek) { if (next.week !== viewWeek) return; }              // vista singola: solo la settimana scelta
+    else if (next.week === next.cycle.week2) second = true;             // 2ª settimana del ciclo
+    else if (next.week !== next.cycle.week1) return;                    // risposta di un'altra settimana
     skew = next.now - Date.now();
-    const sig = JSON.stringify(next, (k, v) => (k === 'now' || k === 'remainingMs' ? 0 : v));
     const first = !S;
-    S = next;
+    if (second) {
+      if (!S) return;
+      S2 = next;
+    } else {
+      S = next;
+      if (viewWeek) S2 = null;
+      else if (other && other.week === next.cycle.week2) S2 = other;
+      else if (S2 && S2.week !== next.cycle.week2) S2 = null;          // il ciclo è cambiato
+    }
+    // i dati validi su tutto il ciclo (ore prenotate, sovrapposizione) devono coincidere nelle due griglie
+    if (!viewWeek && S && S2) {
+      const src = second ? S2 : S, dst = second ? S : S2;
+      dst.myCycleHours = src.myCycleHours; dst.overlapOpen = src.overlapOpen;
+    }
     Alerts.onState();
     if (first) buildShell();
+    const sig = JSON.stringify([S, S2], (k, v) => (k === 'now' || k === 'remainingMs' ? 0 : v));
     if (sig === sigPrev) return;
     sigPrev = sig;
     if (tab === 'turni') renderTurni();
@@ -679,31 +713,33 @@ dialog.wide { max-width: min(760px, calc(100vw - 24px)); }
     const isAdmin = me.role === 'admin';
     main.replaceChildren(
       h('div', { class: 'top' }, isAdmin ? adminPanel() : statusPanel(), queuePanel()),
-      gridSection(),
+      gridsView(),
     );
     tick();
   }
 
   let pend = 0;
-  async function quickSlot(kind, day, hour) {
-    if (!S || !(S.canEdit || S.extraOnly)) return;
+  async function quickSlot(kind, day, hour, G) {
+    G = G || S;
+    if (!G || !(G.canEdit || G.extraOnly)) return;
+    const isSecond = G === S2;
     const key = (x) => x.day === day && x.hour === hour;
-    const here = S.slots.filter(key);
+    const here = G.slots.filter(key);
     if (kind === 'book') {
       if (here.some((x) => x.userId === me.id)) return;
-      if (here.length && !S.overlapOpen) { toast('Questo turno è già occupato: ci si può sovrapporre solo quando tutti i turni delle due settimane sono occupati', true); return; }
-      const date = S.weekDays[day];
-      if (date < S.today) { toast('Non puoi modificare i turni dei giorni passati', true); return; }
-      const near = date === S.today || date === addDays(S.today, 1);   // settimana precedente e ore extra: solo oggi e domani
-      if (!S.canEdit && !near) { toast('Settimana in corso: puoi prenotare solo i turni liberi di oggi e di domani', true); return; }
-      if (S.myCycleHours >= S.config.maxHours && !near) { toast('Hai già raggiunto il massimo di ' + S.config.maxHours + ' ore sulle due settimane: puoi superarlo solo per i turni liberi di oggi e di domani', true); return; }
+      if (here.length && !G.overlapOpen) { toast('Questo turno è già occupato: ci si può sovrapporre solo quando tutti i turni delle due settimane sono occupati', true); return; }
+      const date = G.weekDays[day];
+      if (date < G.today) { toast('Non puoi modificare i turni dei giorni passati', true); return; }
+      const near = date === G.today || date === addDays(G.today, 1);   // settimana precedente e ore extra: solo oggi e domani
+      if (!G.canEdit && !near) { toast('Settimana in corso: puoi prenotare solo i turni liberi di oggi e di domani', true); return; }
+      if (G.myCycleHours >= G.config.maxHours && !near) { toast('Hai già raggiunto il massimo di ' + G.config.maxHours + ' ore sulle due settimane: puoi superarlo solo per i turni liberi di oggi e di domani', true); return; }
     }
-    if (kind === 'unbook' && S.weekDays[day] < S.today) { toast('Non puoi modificare i turni dei giorni passati', true); return; }
-    const week = S.week;
-    const next = JSON.parse(JSON.stringify(S));
+    if (kind === 'unbook' && G.weekDays[day] < G.today) { toast('Non puoi modificare i turni dei giorni passati', true); return; }
+    const week = G.week;
+    const next = JSON.parse(JSON.stringify(G));
     next.now = serverNow();
     if (kind === 'book') {
-      next.slots.push({ day, hour, userId: me.id, name: me.name, by: 'student', extra: S.myCycleHours >= S.config.maxHours || undefined });
+      next.slots.push({ day, hour, userId: me.id, name: me.name, by: 'student', extra: G.myCycleHours >= G.config.maxHours || undefined });
       next.myHours++; next.myCycleHours++; if (!here.length) next.filledSlots++;
     } else {
       next.slots = next.slots.filter((x) => !(key(x) && x.userId === me.id)); next.myHours--; next.myCycleHours--;
@@ -718,6 +754,7 @@ dialog.wide { max-width: min(760px, calc(100vw - 24px)); }
       toast(ex.message, true);
       pend--; await refresh(); pend++;
     } finally { pend--; }
+    if (!pend && !viewWeek && !inflight) refresh();   // riallinea anche l'altra settimana
   }
 
   async function act(fn, okMsg) {
@@ -725,13 +762,14 @@ dialog.wide { max-width: min(760px, calc(100vw - 24px)); }
     busy = true;
     try {
       const data = await fn();
-      if (data && data.week && data.cycle && (viewWeek ? data.week === viewWeek : data.week === data.cycle.week1)) applyState(data);
+      if (data && data.week && data.cycle) applyState(data);   // applyState scarta le risposte di altre viste
       if (data && data.warning) toast(data.warning, true);
       else if (okMsg) toast(okMsg);
     } catch (ex) {
       toast(ex.message, true);
       refresh();
     } finally { busy = false; }
+    if (!viewWeek && !inflight) refresh();   // riallinea entrambe le settimane
   }
 
   function nextOpeningNote() {
@@ -757,7 +795,7 @@ dialog.wide { max-width: min(760px, calc(100vw - 24px)); }
       return h('section', { class: 'panel panel-turn' },
         h('div', { class: 'turn-head' }, h('h2', null, 'Tocca a te'), cd(S.now + q.remainingMs, 'clock', 'turn-clock')),
         h('p', null, hoursText),
-        h('p', null, (S.overlapOpen ? 'Tutti i turni delle due settimane sono occupati: puoi prenotare anche un turno già occupato, in sovrapposizione. Tocca un tuo turno per liberarlo. ' : 'Tocca un turno libero per prenotarlo. Tocca un tuo turno per liberarlo. ') + 'Usa i pulsanti sopra la griglia per spostarti tra la 1ª e la 2ª settimana.'),
+        h('p', null, (S.overlapOpen ? 'Tutti i turni delle due settimane sono occupati: puoi prenotare anche un turno già occupato, in sovrapposizione. Tocca un tuo turno per liberarlo. ' : 'Tocca un turno libero per prenotarlo. Tocca un tuo turno per liberarlo. ') + 'Le due settimane in prenotazione sono una sopra l\'altra: scorri la pagina per vederle entrambe. «‹ Settimana precedente» apre la settimana che precede il ciclo.'),
         hrs >= cfg.maxHours ? h('p', null, `Hai raggiunto il massimo di ${cfg.maxHours} ore sulle due settimane: puoi prenotare ancora solo i turni liberi di oggi e di domani, che compariranno in rosso.`) : null,
         S.today <= addDays(S.cycle.week1, -3) ? h('p', { class: 'muted small' }, `La settimana precedente al ciclo termina venerdì: puoi prenotare anche lì i turni liberi di oggi e di domani (oltre le ${cfg.maxHours} ore complessive sono extra), usando «‹ Precedente» sopra la griglia.`) : null,
         Alerts.control(),
@@ -804,7 +842,9 @@ dialog.wide { max-width: min(760px, calc(100vw - 24px)); }
       h('p', { class: 'muted' }, ph === 'prequeue' ? ['La fila parte tra ', cd(S.cycle.openingTs, 'long'), '.']
         : ['Prossima apertura: ', h('strong', null, fmtWhen(S.cycle.nextOpeningTs)), '.']),
       h('div', { class: 'row noprint' },
-        h('button', { class: 'btn', onclick: async () => { try { const r = await api('GET', `/api/admin/export?week=${S.week}`); const a = h('a', { href: URL.createObjectURL(new Blob([r.csv], { type: 'text/csv;charset=utf-8' })), download: r.filename }); document.body.append(a); a.click(); a.remove(); } catch (ex) { toast(ex.message, true); } } }, 'Scarica CSV'),
+        (viewWeek ? [S] : [S, S2]).filter(Boolean).map((G, i, arr) =>
+          h('button', { class: 'btn', onclick: async () => { try { const r = await api('GET', `/api/admin/export?week=${G.week}`); const a = h('a', { href: URL.createObjectURL(new Blob([r.csv], { type: 'text/csv;charset=utf-8' })), download: r.filename }); document.body.append(a); a.click(); a.remove(); } catch (ex) { toast(ex.message, true); } } },
+            arr.length > 1 ? `Scarica CSV ${i + 1}ª sett.` : 'Scarica CSV')),
         h('button', { class: 'btn', onclick: () => window.print() }, 'Stampa')));
   }
   function addDaysArr(week) { return [0, 1, 2, 3, 4].map((i) => addDays(week, i)); }
@@ -829,18 +869,19 @@ dialog.wide { max-width: min(760px, calc(100vw - 24px)); }
       finished.length && isAdmin ? h('p', { class: 'muted small' }, 'Già passati: ', finished.map((e) => e.name).join(', '), '.') : null);
   }
 
-  function gridSection() {
+  // Una griglia settimanale (G = stato di quella settimana). dual = mostrata insieme all'altra settimana.
+  function gridBlock(G, dual) {
     const isAdmin = me.role === 'admin';
-    const cfg = S.config;
-    const canEdit = S.canEdit;
+    const cfg = G.config;
+    const canEdit = G.canEdit;
     const bySlot = new Map();
-    S.slots.forEach((s) => { const k = `${s.day}-${s.hour}`; if (!bySlot.has(k)) bySlot.set(k, []); bySlot.get(k).push(s); });
-    const closedBy = new Map((S.closedDays || []).map((x) => [x.day, x.note || 'Chiuso']));
-    const pastDay = (d) => S.weekDays[d] < S.today;   // giorni passati: bloccati per gli studenti
-    const nearDay = (d) => S.weekDays[d] === S.today || S.weekDays[d] === addDays(S.today, 1);   // ore extra: solo oggi e domani
+    G.slots.forEach((s) => { const k = `${s.day}-${s.hour}`; if (!bySlot.has(k)) bySlot.set(k, []); bySlot.get(k).push(s); });
+    const closedBy = new Map((G.closedDays || []).map((x) => [x.day, x.note || 'Chiuso']));
+    const pastDay = (d) => G.weekDays[d] < G.today;   // giorni passati: bloccati per gli studenti
+    const nearDay = (d) => G.weekDays[d] === G.today || G.weekDays[d] === addDays(G.today, 1);   // ore extra: solo oggi e domani
 
     const thead = h('tr', null, h('th', { class: 'hr', scope: 'col' }, 'Ora'),
-      S.weekDays.map((d, i) => h('th', { scope: 'col', class: closedBy.has(i) ? 'is-closed' : null }, h('span', { class: 'dn' }, DAY_SHORT[i]), h('span', { class: 'dd' }, fmtDay(d)), closedBy.has(i) ? h('span', { class: 'dd' }, 'chiuso') : null)));
+      G.weekDays.map((d, i) => h('th', { scope: 'col', class: closedBy.has(i) ? 'is-closed' : null }, h('span', { class: 'dn' }, DAY_SHORT[i]), h('span', { class: 'dd' }, fmtDay(d)), closedBy.has(i) ? h('span', { class: 'dd' }, 'chiuso') : null)));
     const rows = [];
     for (let hr = cfg.firstHour; hr <= cfg.lastHour; hr++) {
       rows.push(h('tr', null,
@@ -858,15 +899,15 @@ dialog.wide { max-width: min(760px, calc(100vw - 24px)); }
           let cls = 'cell', text = 'libero', onclick = null, status = 'libero';
           if (!s) {
             cls += ' free';
-            if (isAdmin) { onclick = () => assignDialog(d, hr, null); cls += ' act'; }
-            else if (!pastDay(d) && (canEdit || (S.extraOnly && nearDay(d)))) { onclick = () => quickSlot('book', d, hr); cls += ' act'; }
+            if (isAdmin) { onclick = () => assignDialog(d, hr, null, G); cls += ' act'; }
+            else if (!pastDay(d) && (canEdit || (G.extraOnly && nearDay(d)))) { onclick = () => quickSlot('book', d, hr, G); cls += ' act'; }
           } else if (mineS) {
             cls += ' mine'; text = others.length ? 'Tu + ' + others.join(' + ') : 'Tu'; status = others.length ? `prenotato da te insieme a ${others.join(', ')}` : 'prenotato da te';
-            if (!pastDay(d) && (canEdit || (S.extraOnly && nearDay(d)))) { onclick = () => quickSlot('unbook', d, hr); cls += ' act'; }
+            if (!pastDay(d) && (canEdit || (G.extraOnly && nearDay(d)))) { onclick = () => quickSlot('unbook', d, hr, G); cls += ' act'; }
           } else {
             cls += ' taken'; text = list.map((x) => x.name).join(' + '); status = `occupato da ${list.map((x) => x.name).join(', ')}`;
-            if (isAdmin) { onclick = () => assignDialog(d, hr, { ...s, name: text }); cls += ' act'; }
-            else if (S.overlapOpen && canEdit && !pastDay(d)) { onclick = () => quickSlot('book', d, hr); cls += ' act'; status += ', puoi sovrapporti'; }
+            if (isAdmin) { onclick = () => assignDialog(d, hr, { ...s, name: text }, G); cls += ' act'; }
+            else if (G.overlapOpen && canEdit && !pastDay(d)) { onclick = () => quickSlot('book', d, hr, G); cls += ' act'; status += ', puoi sovrapporti'; }
           }
           const isExtra = mineS ? mineS.extra : (list.length === 1 && list[0].extra);
           if (isExtra) { cls += ' extra'; text += ' · extra'; status += ', ore extra oltre il limite'; }
@@ -874,49 +915,61 @@ dialog.wide { max-width: min(760px, calc(100vw - 24px)); }
         })));
     }
 
-    const prev = () => goWeek(addDays(S.week, -7));
-    const next = () => goWeek(addDays(S.week, 7));
-    const isCur = S.isCurrent;
-    const badge = S.weekIndex === 1 ? ' · 1ª settimana in prenotazione' : (S.weekIndex === 2 ? ' · 2ª settimana in prenotazione' : '');
-    return h('section', null,
+    const isCur = G.isCurrent;
+    const badge = G.weekIndex === 1 ? ' · 1ª settimana in prenotazione' : (G.weekIndex === 2 ? ' · 2ª settimana in prenotazione' : '');
+    const nav = dual
+      ? null
+      : h('div', { class: 'weeknav noprint' },
+          h('button', { class: 'btn btn-sm', onclick: () => goWeek(addDays(G.week, -7)) }, '‹ Precedente'),
+          h('button', { class: 'btn btn-sm', onclick: () => goWeek(addDays(G.week, 7)) }, 'Successiva ›'),
+          h('button', { class: 'btn btn-sm', onclick: () => goWeek(null) }, 'Le due settimane in prenotazione'));
+    return h('section', { class: 'weekblock' },
       h('div', { class: 'grid-head' },
         h('div', null,
-          h('h2', null, 'Turni della settimana'),
-          h('p', { class: 'muted', style: 'margin:4px 0 0' }, weekLabel(S.weekDays), badge,
-            ` · ${S.filledSlots}/${S.totalSlots} turni occupati`,
-            !isAdmin ? ` · le tue ore (2 sett.): ${S.myCycleHours}/${cfg.maxHours}` : '')),
-        h('div', { class: 'weeknav noprint' },
-          h('button', { class: 'btn btn-sm', onclick: prev }, '‹ Precedente'),
-          S.week === S.cycle.week1 ? null : h('button', { class: 'btn btn-sm', onclick: () => goWeek(S.cycle.week1) }, '1ª settimana'),
-          S.week === S.cycle.week2 ? null : h('button', { class: 'btn btn-sm', onclick: () => goWeek(S.cycle.week2) }, '2ª settimana'),
-          h('button', { class: 'btn btn-sm', onclick: next }, 'Successiva ›'))),
-      h('div', { class: 'scroll' }, h('table', { class: 'grid' + (canEdit || S.extraOnly ? ' editing' : '') },
-        h('caption', { style: 'position:absolute;left:-9999px' }, `Turni della settimana ${weekLabel(S.weekDays)}`),
+          h('h2', null, dual ? (G.weekIndex === 1 ? '1ª settimana' : '2ª settimana') : 'Turni della settimana'),
+          h('p', { class: 'muted', style: 'margin:4px 0 0' }, weekLabel(G.weekDays), dual ? '' : badge,
+            ` · ${G.filledSlots}/${G.totalSlots} turni occupati`,
+            !isAdmin && !(dual && G.weekIndex === 2) ? ` · le tue ore (2 sett.): ${G.myCycleHours}/${cfg.maxHours}` : '')),
+        nav),
+      h('div', { class: 'scroll' }, h('table', { class: 'grid' + (canEdit || G.extraOnly ? ' editing' : '') },
+        h('caption', { style: 'position:absolute;left:-9999px' }, `Turni della settimana ${weekLabel(G.weekDays)}`),
         h('thead', null, thead), h('tbody', null, rows))),
-      h('p', { class: 'legend' },
+      dual && G.weekIndex === 1 ? null : h('p', { class: 'legend' },
         h('span', null, h('i'), 'libero'),
         h('span', null, h('i', { class: 'l-taken' }), 'occupato'),
         h('span', null, h('i', { class: 'l-extra' }), 'ore extra (oltre il limite delle due settimane)'),
         !isAdmin ? h('span', null, h('i', { class: 'l-mine' }), 'prenotato da te') : null,
-        closedBy.size ? h('span', null, h('i', { class: 'l-closed' }), 'biblioteca chiusa (non prenotabile)') : null,
-        !isCur ? h('span', null, 'Stai guardando una settimana esterna alle due settimane attualmente in prenotazione.') : null,
-        S.extraOnly ? h('span', null, `Settimana in corso: puoi prenotare solo i turni liberi di oggi e di domani (quelli oltre le ${cfg.maxHours} ore complessive sono extra).`) : null,
-        !isAdmin && canEdit && S.overlapOpen ? h('span', null, 'Tutti i turni delle due settimane sono occupati: puoi sovrapporti a un turno già occupato (toccalo per prenotarlo insieme a chi c\'è già).') : null,
+        (closedBy.size || (dual && S && (S.closedDays || []).length)) ? h('span', null, h('i', { class: 'l-closed' }), 'biblioteca chiusa (non prenotabile)') : null,
+        !isCur && !dual ? h('span', null, 'Stai guardando una settimana esterna alle due settimane attualmente in prenotazione.') : null,
+        G.extraOnly ? h('span', null, `Settimana in corso: puoi prenotare solo i turni liberi di oggi e di domani (quelli oltre le ${cfg.maxHours} ore complessive sono extra).`) : null,
+        !isAdmin && canEdit && G.overlapOpen ? h('span', null, 'Tutti i turni delle due settimane sono occupati: puoi sovrapporti a un turno già occupato (toccalo per prenotarlo insieme a chi c\'è già).') : null,
         !isAdmin && !canEdit && isCur ? h('span', null, 'Potrai modificare i turni solo durante il tuo turno in fila.') : null));
   }
 
+  // Le due settimane in prenotazione, una sopra l'altra nella stessa pagina
+  function gridsView() {
+    if (viewWeek || !S2 || S2.week !== S.cycle.week2) return gridBlock(S, false);
+    const isAdmin = me.role === 'admin';
+    return h('div', { class: 'weeks' },
+      h('div', { class: 'weeks-head noprint' },
+        h('button', { class: 'btn btn-sm', onclick: () => goWeek(addDays(S.week, -7)) }, '‹ Settimana precedente')),
+      gridBlock(S, true),
+      gridBlock(S2, true));
+  }
+
   function goWeek(w) {
-    viewWeek = w && w !== (S && S.cycle.week1) ? w : null;
+    viewWeek = w && S && w !== S.cycle.week1 && w !== S.cycle.week2 ? w : null;
     sigPrev = '';
-    S = null;
+    S = null; S2 = null;
     connect();
     refresh();
   }
 
   // ───────────── Assegnazione turni (amministratore) ─────────────
-  function assignDialog(day, hour, slot) {
-    const week = S.week;
-    const date = S.weekDays[day];
+  function assignDialog(day, hour, slot, G) {
+    G = G || S;
+    const week = G.week;
+    const date = G.weekDays[day];
     const sel = h('select', { id: 'sel' },
       h('option', { value: '' }, 'Scegli uno studente'),
       S.students.map((s) => h('option', { value: s.id, selected: slot && slot.userId === s.id ? true : null },
