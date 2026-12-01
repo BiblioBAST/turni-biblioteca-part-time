@@ -7,12 +7,14 @@ self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data.json(); } catch (err) { /* ignora */ }
+  const free = d.kind === 'free';   // avviso «ore libere»: non deve coprire un avviso della fila
   e.waitUntil(self.registration.showNotification(d.title || 'Turni biblioteca', {
     body: d.body || '',
-    tag: 'turni',
+    icon: 'icon-192.png',
+    tag: free ? 'turni-libere' : 'turni',
     renotify: true,
-    requireInteraction: true,
-    vibrate: [300, 150, 300, 150, 300]
+    requireInteraction: !free,
+    vibrate: free ? [200, 100, 200] : [300, 150, 300, 150, 300]
   }));
 });
 
